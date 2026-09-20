@@ -1,7 +1,59 @@
+# Docker Compose - PostgreSQL
+# Servicio independiente para EasyPanel (prod) y desarrollo local.
+#
+# - Producción: EasyPanel despliega este archivo tal cual. NO definir `container_name`
+#   ni `ports` aquí: el backend usa el hostname por defecto de compose
+#   (`plataforma_entrenamientos_postgres-postgres-1`) y el puerto 5432 del host ya lo
+#   ocupa otro contenedor en el VPS.
+# - Local: docker compose -f docker-compose.yml -f docker-compose.local.yml up -d
+#   (agrega container_name postgres-${ENV} y publica 127.0.0.1:${POSTGRES_PORT}).
+#
+# Ajustes de rendimiento (2026-09-20): la imagen trae shared_buffers=128MB, work_mem=4MB
+# y sin pg_stat_statements; en prod eso dio 55 % de cache hit y cero visibilidad de
+# queries lentas. Se pasan como flags `-c` para no depender del postgresql.conf del volumen.
+
 services:
   postgres:
     image: postgres:16-alpine
-    container_name: postgres-${ENV}
+    command:
+      - postgres
+      # Memoria (host prod: 31 GB compartidos; la base tiene ~200 MB vivos tras VACUUM FULL)
+      - -c
+      - shared_buffers=1GB
+      - -c
+      - effective_cache_size=6GB
+      - -c
+      - work_mem=16MB
+      - -c
+      - maintenance_work_mem=256MB
+      # Disco SSD
+      - -c
+      - random_page_cost=1.1
+      - -c
+      - effective_io_concurrency=200
+      # WAL / checkpoints (blobs JSON reescritos → muchos full-page images)
+      - -c
+      - wal_compression=on
+      - -c
+      - checkpoint_timeout=15min
+      - -c
+      - max_wal_size=2GB
+      # Telemetría de queries lentas
+      - -c
+      - shared_preload_libraries=pg_stat_statements
+      - -c
+      - pg_stat_statements.track=all
+      - -c
+      - track_io_timing=on
+      - -c
+      - log_min_duration_statement=500ms
+      - -c
+      - log_lock_waits=on
+      # Red de seguridad: una sesión "idle in transaction" fija el xmin y bloquea autovacuum.
+      # 4h solo corta jobs ya colgados; bajar a 30min cuando el backend deje de mantener
+      # transacciones abiertas (Fase 1 del plan de rendimiento).
+      - -c
+      - idle_in_transaction_session_timeout=4h
     environment:
       POSTGRES_USER: ${POSTGRES_USER}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
@@ -10,16 +62,24 @@ services:
     volumes:
       - postgres-data:/var/lib/postgresql/data
       - ./init:/docker-entrypoint-initdb.d:ro
-    ports:
-      - "127.0.0.1:${POSTGRES_PORT}:5432"
+    # Memoria compartida para workers paralelos (el default de 64 MB es insuficiente)
+    shm_size: 256m
+    # Prioridad relativa frente a los demás contenedores del host (no limita a nadie)
+    mem_reservation: 1500m
+    oom_score_adj: -500
+    cpu_shares: 2048
     restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
     networks:
       - default
       - easypanel
 
 volumes:
   postgres-data:
-
 
 networks:
   easypanel:
