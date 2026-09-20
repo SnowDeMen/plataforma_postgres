@@ -1,0 +1,8 @@
+# Override para desarrollo local.
+# Uso: docker compose -f docker-compose.yml -f docker-compose.local.yml up -d
+# Publica el puerto en localhost y fija el nombre del contenedor (postgres-local).
+services:
+  postgres:
+    container_name: postgres-${ENV:-local}
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
