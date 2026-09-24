@@ -46,14 +46,14 @@ services:
       - -c
       - track_io_timing=on
       - -c
-      - log_min_duration_statement=500ms
+      - log_min_duration_statement=200ms
       - -c
       - log_lock_waits=on
       # Red de seguridad: una sesión "idle in transaction" fija el xmin y bloquea autovacuum.
       # 4h solo corta jobs ya colgados; bajar a 30min cuando el backend deje de mantener
       # transacciones abiertas (Fase 1 del plan de rendimiento).
       - -c
-      - idle_in_transaction_session_timeout=4h
+      - idle_in_transaction_session_timeout=30min
     environment:
       POSTGRES_USER: ${POSTGRES_USER}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
