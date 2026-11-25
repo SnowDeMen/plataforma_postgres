@@ -179,5 +179,35 @@ PIDs del backend < 200.
 
 - `postgres-dev` corre en el mismo host sin conexiones (281 MB): `docker stop postgres-dev` libera
   RAM y el puerto 127.0.0.1:5432 del host. Confirmar con el equipo antes.
-- Programar el backup diario: cron en el host con el comando del paso 1 + `find /root/backups -mtime +14 -delete`
-  y copia fuera del servidor.
+- (Sustituido por la sección 10.)
+
+## 10. Respaldo nocturno y ensayo de restauración (spec 105)
+
+Dos scripts en `scripts/`, pensados para correr **en el host**:
+
+- `backup.sh [etiqueta]`: dump en formato custom, verificación de que se puede leer (mínimo de
+  tablas con datos y de tamaño), copia fuera del servidor si `BACKUP_OFFSITE_CMD` está definido y
+  retención de 14 días. Sale con código distinto de 0 si algo falla y **no retira respaldos
+  anteriores cuando el nuevo no es válido**. Es el mismo script que usará el pipeline antes de
+  cada despliegue (`backup.sh predeploy`).
+- `restore_drill.sh [dump]`: restaura el respaldo más reciente en una base desechable dentro del
+  mismo contenedor, cuenta `athletes`, `training_plans` y `users`, y la borra. No toca la base de
+  producción.
+
+Instalación (una vez, en una ventana de mantenimiento):
+
+```bash
+install -d /opt/plataforma/scripts
+install -m 0755 scripts/backup.sh scripts/restore_drill.sh /opt/plataforma/scripts/
+# Copia fuera del servidor: definir el destino antes de programar el cron.
+cat > /etc/cron.d/plataforma-backup <<'CRON'
+BACKUP_OFFSITE_CMD=rclone copy "$1" remoto:youngsters-backups
+# 03:30 UTC (21:30 CDMX): respaldo diario. Domingo 04:30 UTC: ensayo de restauración.
+30 3 * * * root /opt/plataforma/scripts/backup.sh >> /var/log/plataforma-backup.log 2>&1
+30 4 * * 0 root /opt/plataforma/scripts/restore_drill.sh >> /var/log/plataforma-backup.log 2>&1
+CRON
+/opt/plataforma/scripts/backup.sh manual && /opt/plataforma/scripts/restore_drill.sh
+```
+
+Sin `BACKUP_OFFSITE_CMD` el script avisa en cada corrida de que el respaldo solo existe en el
+servidor: un fallo de disco se llevaría la base y sus respaldos juntos.
