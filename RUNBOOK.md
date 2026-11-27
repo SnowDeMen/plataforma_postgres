@@ -194,20 +194,30 @@ Dos scripts en `scripts/`, pensados para correr **en el host**:
   mismo contenedor, cuenta `athletes`, `training_plans` y `users`, y la borra. No toca la base de
   producción.
 
-Instalación (una vez, en una ventana de mantenimiento):
+- `pull_backups.sh`: corre en la computadora del desarrollador y **jala** los respaldos del
+  servidor (rsync, solo los que faltan), verifica el tamaño contra el servidor y avisa con error si
+  el más reciente tiene más de 36 h. Retención local de 30 días conservando siempre los 5 últimos.
+
+Instalado el 2026-11-27:
+
+- Servidor: scripts en `/opt/plataforma/scripts/`, cron en `/etc/cron.d/plataforma-backup`
+  (respaldo diario 09:30 UTC = 03:30 CDMX; ensayo de restauración los domingos 10:30 UTC), bitácora
+  en `/var/log/plataforma-backup.log`. Primer respaldo `training_db_20261127_050623_manual.dump`
+  (219 MB) y primer ensayo: 208 atletas, 1325 planes, 4 usuarios, alembic 046, 56 s.
+- Computadora del desarrollador: `~/.local/bin/plataforma-pull-backups` y el timer de usuario
+  `plataforma-backup-pull.timer` (04:30 hora local, `Persistent=true`), destino
+  `~/Documents/Projects/youngsters/backups/`. El servidor no define `BACKUP_OFFSITE_CMD` (la copia
+  la jala la computadora), así que `backup.sh` deja su aviso en la bitácora: es esperado.
+
+Reinstalar en el servidor:
 
 ```bash
 install -d /opt/plataforma/scripts
 install -m 0755 scripts/backup.sh scripts/restore_drill.sh /opt/plataforma/scripts/
-# Copia fuera del servidor: definir el destino antes de programar el cron.
-cat > /etc/cron.d/plataforma-backup <<'CRON'
-BACKUP_OFFSITE_CMD=rclone copy "$1" remoto:youngsters-backups
-# 03:30 UTC (21:30 CDMX): respaldo diario. Domingo 04:30 UTC: ensayo de restauración.
-30 3 * * * root /opt/plataforma/scripts/backup.sh >> /var/log/plataforma-backup.log 2>&1
-30 4 * * 0 root /opt/plataforma/scripts/restore_drill.sh >> /var/log/plataforma-backup.log 2>&1
-CRON
+# /etc/cron.d/plataforma-backup:
+#   30 9 * * * root /opt/plataforma/scripts/backup.sh >> /var/log/plataforma-backup.log 2>&1
+#   30 10 * * 0 root /opt/plataforma/scripts/restore_drill.sh >> /var/log/plataforma-backup.log 2>&1
 /opt/plataforma/scripts/backup.sh manual && /opt/plataforma/scripts/restore_drill.sh
 ```
 
-Sin `BACKUP_OFFSITE_CMD` el script avisa en cada corrida de que el respaldo solo existe en el
-servidor: un fallo de disco se llevaría la base y sus respaldos juntos.
+La primera corrida retira los dumps de más de 14 días que haya en `/root/backups`.
