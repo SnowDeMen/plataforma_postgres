@@ -1,0 +1,106 @@
+name: CI
+
+# Spec 105: el repo de Postgres es el cuarto servicio de cada entorno (back,
+# front, jobs, postgres) y entra al mismo ciclo. Aquí no hay código que probar:
+# se valida que el compose resuelva y que los scripts de operación no tengan
+# errores de sintaxis.
+#
+# Desplegar Postgres REINICIA la base. Por eso el deploy a dev solo se dispara
+# cuando cambió lo que el servicio construye (compose o init/), nunca por un
+# cambio de scripts o documentación.
+
+on:
+  push:
+    branches: [development, main, calendario]
+  pull_request:
+    branches: [development, main, calendario]
+
+concurrency:
+  group: ci-postgres-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  validate:
+    name: Compose y scripts
+    runs-on: ubuntu-latest
+    outputs:
+      service_changed: ${{ steps.changes.outputs.service_changed }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+
+      - name: El compose resuelve
+        run: |
+          docker compose --env-file env.example -f docker-compose.yml config -q
+          docker compose --env-file env.example -f docker-compose.yml -f docker-compose.local.yml config -q
+
+      - name: Sintaxis de los scripts
+        run: |
+          shopt -s nullglob
+          for f in scripts/*.sh; do bash -n "$f" && echo "ok $f"; done
+
+      - name: ¿Cambió lo que construye el servicio?
+        id: changes
+        run: |
+          if git diff --name-only HEAD^ HEAD 2>/dev/null | grep -qE '^(docker-compose\.yml|init/|Dockerfile)'; then
+            echo "service_changed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "service_changed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  deploy-dev:
+    name: Deploy a dev
+    needs: validate
+    if: github.event_name == 'push' && github.ref == 'refs/heads/development' && needs.validate.outputs.service_changed == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    concurrency:
+      group: deploy-dev-postgres
+      cancel-in-progress: false
+    env:
+      DEPLOY_URLS: ${{ secrets.EASYPANEL_DEV_DEPLOY_URLS }}
+      READY_URL: ${{ vars.DEV_BACK_READY_URL }}
+      PAUSED: ${{ vars.FABRICA_PAUSADA }}
+    steps:
+      - name: ¿Está configurado el despliegue?
+        id: gate
+        run: |
+          if [[ "${PAUSED,,}" == "true" ]]; then
+            echo "::notice::FABRICA_PAUSADA=true: no se despliega."
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          elif [[ -z "$DEPLOY_URLS" ]]; then
+            echo "::notice::Deploy a dev sin configurar (falta EASYPANEL_DEV_DEPLOY_URLS): se omite."
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Disparar el deploy en EasyPanel
+        if: steps.gate.outputs.run == 'true'
+        run: |
+          # La URL lleva un token: nunca se imprime.
+          n=0
+          while IFS= read -r url; do
+            url="${url//[[:space:]]/}"
+            [[ -z "$url" ]] && continue
+            n=$((n + 1))
+            code="$(curl -sS -o /dev/null -w '%{http_code}' -X POST --max-time 30 "$url" || echo 000)"
+            echo "servicio $n: HTTP $code"
+            [[ "$code" =~ ^2 ]] || { echo "::error::EasyPanel rechazó el disparo (HTTP $code)"; exit 1; }
+          done <<< "$DEPLOY_URLS"
+          (( n > 0 )) || { echo "::error::EASYPANEL_DEV_DEPLOY_URLS no contiene ninguna URL"; exit 1; }
+
+      # Postgres no publica un commit; se comprueba por su efecto: el back de dev
+      # vuelve a ver la base y las migraciones en head.
+      - name: La base de dev vuelve a responder (readiness del back)
+        if: steps.gate.outputs.run == 'true'
+        run: |
+          [[ -z "$READY_URL" ]] && { echo "::warning::DEV_BACK_READY_URL sin definir: no se verifica"; exit 0; }
+          sleep 20
+          for i in $(seq 1 30); do
+            code="$(curl -sS -o ready.json -w '%{http_code}' --max-time 10 "$READY_URL" || echo 000)"
+            [[ "$code" == "200" ]] && { cat ready.json; exit 0; }
+            echo "ready: HTTP $code (intento $i/30)"; sleep 10
+          done
+          echo "::error::la base de dev no volvió"; cat ready.json || true; exit 1
